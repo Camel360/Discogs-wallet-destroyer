@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Discogs Chaos Finder</title>
+  <!-- Apply the saved (or system) theme BEFORE paint to avoid a flash. -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("theme");
+        var theme = saved ||
+          (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) { /* localStorage may be blocked — default to light */ }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <div class="header-text">
+      <h1>🎵 Discogs Chaos Finder</h1>
+      <p id="subtitle">Loading your wantlist…</p>
+    </div>
+    <button id="theme-toggle" class="theme-toggle" type="button"
+            aria-label="Toggle dark mode" title="Toggle dark mode">🌙</button>
+  </header>
+
+  <main>
+    <!-- ============ STEP 1: pick albums from the wantlist ============ -->
+    <section id="wantlist-section">
+      <div class="section-head">
+        <h2>1. Choose albums</h2>
+        <div class="toolbar">
+          <button id="expand-all" class="ghost">Expand all</button>
+          <button id="collapse-all" class="ghost">Collapse all</button>
+          <button id="reload" class="ghost">Reload wantlist</button>
+        </div>
+      </div>
+      <p class="hint">
+        Tick a whole album, or expand it to choose specific pressings.
+        Grouped by Discogs master release.
+      </p>
+      <div id="groups">Loading…</div>
+    </section>
+
+    <!-- ============ STEP 2: paste sellers and search ============ -->
+    <section id="sellers-section">
+      <h2>2. Enter sellers</h2>
+
+      <!-- Helper: paste the text you copied from a Discogs marketplace page
+           (Ctrl+A then Ctrl+C in your browser) and pull out the usernames.
+           This is 100% local — it only reads the text you paste in. -->
+      <div class="paste-helper">
+        <label for="paste-text" class="paste-label">
+          Paste Discogs marketplace page text
+        </label>
+        <p class="hint">In your browser, open a marketplace listing page, select
+          all (Ctrl+A), copy (Ctrl+C), then paste here and click “Extract
+          sellers”. Nothing is sent anywhere — the text is read in your browser.</p>
+        <textarea id="paste-text" rows="5"
+          placeholder="Paste copied Discogs marketplace page text here…"></textarea>
+        <div class="actions">
+          <button id="extract">Extract sellers</button>
+          <span id="extract-count" class="muted"></span>
+        </div>
+      </div>
+
+      <p class="hint">One seller username per line (find them by browsing the
+        Discogs marketplace for these albums, or use the paste helper above).</p>
+      <textarea id="sellers" rows="5"
+        placeholder="Juno_Records&#10;vinyltap&#10;..."></textarea>
+      <div class="actions">
+        <button id="search" class="primary">Search sellers</button>
+        <button id="dedupe" class="ghost">Remove duplicate sellers</button>
+        <span id="dedupe-count" class="muted"></span>
+        <span id="selected-count" class="muted"></span>
+      </div>
+    </section>
+
+    <!-- ============ progress + results ============ -->
+    <section id="status-section" class="hidden">
+      <h2>Progress</h2>
+      <div id="status-log" class="log"></div>
+    </section>
+
+    <section id="results-section" class="hidden">
+      <div class="section-head">
+        <h2>3. Results</h2>
+        <div class="toolbar">
+          <button id="results-expand" class="ghost">Expand all</button>
+          <button id="results-collapse" class="ghost">Collapse all</button>
+        </div>
+      </div>
+      <div id="results-summary" class="muted"></div>
+
+      <!-- Shown only if GBP exchange rates were stale or unavailable. -->
+      <div id="rates-warning" class="warning hidden"></div>
+
+      <!-- Filters: narrow down which sellers/listings are shown. -->
+      <div id="results-filters" class="filters">
+        <label><input type="checkbox" id="f-hasall" /> Has all selected albums</label>
+        <label><input type="checkbox" id="f-uk" /> UK sellers only</label>
+        <label><input type="checkbox" id="f-europe" /> Europe sellers only</label>
+        <label><input type="checkbox" id="f-shipping" /> Include shipping in totals</label>
+        <label>Min condition:
+          <select id="f-condition">
+            <option value="0">Any</option>
+            <option value="3">Good (G)</option>
+            <option value="4">Good Plus (G+)</option>
+            <option value="5">Very Good (VG)</option>
+            <option value="6">Very Good Plus (VG+)</option>
+            <option value="7">Near Mint (NM)</option>
+            <option value="8">Mint (M)</option>
+          </select>
+        </label>
+      </div>
+
+      <!-- Sort controls. Click a button to sort; click again to flip ↑/↓. -->
+      <div id="results-sort" class="sortbar">
+        <div class="sort-group">
+          <span class="sort-label">Sellers:</span>
+          <button class="sort-btn" data-level="seller" data-key="seller_total">Total price</button>
+          <button class="sort-btn" data-level="seller" data-key="unique_matches">Unique matches</button>
+          <button class="sort-btn" data-level="seller" data-key="seller">Username</button>
+          <button class="sort-btn" data-level="seller" data-key="location">Location</button>
+        </div>
+        <div class="sort-group">
+          <span class="sort-label">Albums:</span>
+          <button class="sort-btn" data-level="album" data-key="album">Title</button>
+        </div>
+        <div class="sort-group">
+          <span class="sort-label">Variants:</span>
+          <button class="sort-btn" data-level="variant" data-key="item_price">Price</button>
+          <button class="sort-btn" data-level="variant" data-key="shipping">Shipping</button>
+          <button class="sort-btn" data-level="variant" data-key="variant_title">Title</button>
+        </div>
+      </div>
+
+      <div id="results-tree"></div>
+    </section>
+  </main>
+
+  <!-- Floating "Export to Excel" button. Stays visible while scrolling and is
+       hidden until there are results to export. On phones it becomes a
+       full-width sticky action bar at the bottom (see style.css). The export
+       only happens when this is clicked — searches never write files. -->
+  <button id="export" class="export-fab hidden" type="button" disabled
+          title="Export the current results to a new Excel file">
+    <span class="export-fab-icon" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 24 24"
+           xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="18" rx="2"
+              fill="#ffffff" opacity="0.18" />
+        <path d="M3 9h18M3 15h18M9 3v18M15 3v18"
+              stroke="#ffffff" stroke-width="1.5" fill="none" />
+      </svg>
+    </span>
+    <span class="export-fab-label">Export to Excel</span>
+  </button>
+
+  <script src="/static/app.js"></script>
+
+  <!-- Responsive layout-mode detector (phone / fold / desktop).
+       The actual layout switching is done by CSS media queries in
+       style.css — this script ONLY mirrors the active mode onto
+       <body data-layout="…"> and a small on-screen debug badge, and it
+       updates live (no page reload) whenever the viewport width changes,
+       e.g. when a foldable phone is folded or unfolded. Because we only
+       set an attribute / badge text (never re-render anything), all current
+       state is preserved across the switch: selected albums, must-have
+       stars, expanded/collapsed sections, pasted sellers and results. -->
+  <script>
+    (function () {
+      // Breakpoints must match the media queries in style.css.
+      var mqPhone = window.matchMedia("(max-width: 699.98px)");
+      var mqFold  = window.matchMedia("(min-width: 700px) and (max-width: 1100px)");
+
+      var badge = document.createElement("div");
+      badge.className = "layout-badge";
+      badge.title = "Current responsive layout mode — tap to hide";
+      badge.addEventListener("click", function () { badge.style.display = "none"; });
+      document.body.appendChild(badge);
+
+      var LABELS = {
+        phone:   "📱 Phone layout",
+        fold:    "📐 Fold / tablet layout",
+        desktop: "🖥️ Desktop layout",
+      };
+
+      function currentMode() {
+        if (mqPhone.matches) return "phone";
+        if (mqFold.matches)  return "fold";
+        return "desktop";
+      }
+
+      function applyMode() {
+        var mode = currentMode();
+        document.body.setAttribute("data-layout", mode);
+        badge.textContent = LABELS[mode];
+      }
+
+      // A matchMedia "change" event fires the instant the viewport crosses
+      // a breakpoint (including a fold/unfold) — so the badge/attribute
+      // update with no reload.
+      if (mqPhone.addEventListener) {
+        mqPhone.addEventListener("change", applyMode);
+        mqFold.addEventListener("change", applyMode);
+      } else {                         // very old browsers
+        mqPhone.addListener(applyMode);
+        mqFold.addListener(applyMode);
+      }
+      // Belt-and-braces: some foldables resize without firing a clean
+      // breakpoint-change event, so a debounced resize listener catches those.
+      var resizeTimer;
+      window.addEventListener("resize", function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(applyMode, 150);
+      });
+
+      applyMode();   // set the initial mode on load
+    })();
+  </script>
+</body>
+</html>

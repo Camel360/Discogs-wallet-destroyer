@@ -1,0 +1,62 @@
+# Local secrets; commit only placeholder environment templates.
+.env
+.env.*
+!.env.example
+!.env.*.example
+/.secrets/
+/secrets.local.json
+/credentials.local.json
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# Python environments, bytecode, tooling caches and package builds.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# JavaScript dependencies and generated output (keep manifests and lockfiles).
+node_modules/
+.npm/
+.parcel-cache/
+coverage/
+
+# Application caches, personal seller lists and generated exports.
+/seller_cache.json
+/exchange_rates.json
+/sellers.txt
+/chaos_results.xlsx
+/exports/
+/data/
+/*.db
+/*.db-*
+/*.sqlite
+/*.sqlite-*
+/*.sqlite3
+/*.sqlite3-*
+
+# Logs, temporary files and machine-specific settings.
+*.log
+logs/
+.cache/
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+/.claude/settings.local.json
