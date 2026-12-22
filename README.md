@@ -222,3 +222,9 @@ Personal spreadsheets and CSV files are ignored by default.
 
 This project uses the official Discogs API:
 <https://www.discogs.com/developers>
+
+## Licence
+
+The [MIT License](LICENSE) covers this project’s original source code.
+Third-party libraries, Discogs data and exchange-rate data remain subject to
+their own licences and terms. See [third-party notices](THIRD_PARTY.md).
