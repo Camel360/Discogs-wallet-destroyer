@@ -1,6 +1,6 @@
 # Discogs Chaos Finder
 
-A beginner-friendly command-line tool that searches your Discogs wantlist and
+A local web and command-line tool that searches your Discogs wantlist and
 finds marketplace sellers who, between them, stock several of the records you
 want — grouping different pressings of the same album so they count as one
 "target album".
@@ -61,7 +61,7 @@ You do ~30 seconds of copy-pasting; the tool does the tedious comparison.
 
 ## Requirements
 
-- Python 3.9 or newer (tested on 3.14)
+- Python 3.12 for the tested development setup
 - A free Discogs account and a **personal access token**
 
 ## Setup
@@ -93,30 +93,30 @@ You do ~30 seconds of copy-pasting; the tool does the tedious comparison.
    ```powershell
    python -m venv .venv
    .venv\Scripts\activate
-   pip install -r requirements.txt
+   python -m pip install -r requirements-lock.txt
    ```
 
-## Run it — web interface (trusted LAN)
+## Run the web interface
 
-A small web app gives you the same features with a clickable interface. Open it
-on your own machine at `http://127.0.0.1:8000`. The current launcher binds to
-`0.0.0.0:8000`, so other devices can also reach it when your firewall allows.
-It has no authentication: connected users can view your account username and
-wantlist, run searches using your token, and create exports. Use only on a
-trusted home network; do not port-forward or expose it to the internet. Your
-Discogs token stays on the server and is not included in normal API responses.
+Run `python app.py` for local access. The app opens a browser on loopback.
+When Team Lab is already using port 8000, use
+`python -m uvicorn app:app --host 127.0.0.1 --port 8001 --no-access-log`
+and open port 8001 instead. Other processes on the same computer can use the
+local service. Keep this app on a trusted single-user machine.
 
-For access from this computer only, run:
+### Optional private network access
 
-```powershell
-python -m uvicorn app:app --host 127.0.0.1 --port 8000
-```
+Use `python app.py` with all four of these environment variables set. Set
+`DISCOGS_LAN_IP` to the private IPv4 address of the chosen interface and
+`DISCOGS_LAN_PASSWORD` to a separate random password of at least 24 characters.
+Set `DISCOGS_TLS_CERT` and `DISCOGS_TLS_KEY` to paths outside the checkout.
+Use a certificate trusted by the client, with the IP in its subject alternative
+names. Open the printed HTTPS address and sign in as `discogs`. Anyone with
+these credentials can use the account, read the wantlist and create exports.
+Restrict firewall access to trusted devices. Never port-forward this service.
+Unset the LAN variables to return to local mode.
 
-```powershell
-python app.py
-```
-
-Then open <http://127.0.0.1:8000> in your browser:
+### Find listings
 
 1. Your wantlist loads automatically, **grouped by Discogs master release**.
    Tick a whole album, or expand it (▶) to tick individual pressings. The
@@ -167,7 +167,7 @@ of grouping variants. (Matching ignores case, accents, and Discogs quirks like
 If a seller isn't matching as expected, these help diagnose why:
 
 ```powershell
-# Inspect a seller's inventory endpoint (URL, status, pagination, sample data).
+# Inspect a seller's inventory endpoint (status, pagination, sample data).
 # --max-pages limits how much it fetches (default 3) so you don't pull 40k items.
 python main.py --debug-seller Juno_Records --max-pages 3
 
@@ -213,12 +213,10 @@ assistant settings on your machine. Back up personal exports and secrets
 separately using storage appropriate for their sensitivity. Do not upload the
 whole project folder through GitHub's file-upload interface.
 
-The ignore rules deliberately do not exclude all CSV or Excel files: reviewed,
-non-sensitive test fixtures or documentation assets may be committed outside
-the local export/data paths. Keep dependency manifests, lockfiles, tests, build
-instructions, and shared configuration tracked when added.
-
-See `SECURITY_REVIEW.md` for the pre-publication review and its limitations.
+For development run `python -m pytest -q` with the locked dependencies.
+Tests use synthetic data and temporary exports. See [security and risk register](SECURITY.md)
+and [security review](SECURITY_REVIEW.md) for controls and limitations.
+Personal spreadsheets and CSV files are ignored by default.
 
 ## API reference
 

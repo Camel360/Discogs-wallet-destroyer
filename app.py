@@ -2,9 +2,8 @@
 Discogs Chaos Finder — local web interface
 ==========================================
 
-A small, LOCAL-ONLY web app wrapped around the existing command-line logic in
-main.py. It runs on http://127.0.0.1:8000 and is NOT reachable from the network
-(we bind to 127.0.0.1, the "localhost" address).
+A web interface for
+main.py. It runs on http://127.0.0.1:8000 by default. See README for optional LAN access.
 
 What it does:
   • Page loads your wantlist grouped by Discogs master release.
@@ -26,8 +25,9 @@ then open http://127.0.0.1:8000 in your browser.
 """
 
 import time
-import socket
-import itertools
+import asyncio
+import secrets
+import web_security
 import threading
 import webbrowser
 from pathlib import Path
@@ -37,7 +37,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Reuse ALL the existing logic from the command-line tool.
 import main
@@ -55,38 +55,37 @@ STATIC_DIR = BASE_DIR / "static"
 # fresh, timestamped filename so previous exports are never overwritten.
 EXPORTS_DIR = BASE_DIR / "exports"
 
-# The address we BIND to. 0.0.0.0 means "listen on every network interface",
-# so the app is reachable both on this PC (127.0.0.1) AND from other devices on
-# the same Wi-Fi (e.g. your phone). See the LAN warning printed on startup.
-HOST = "0.0.0.0"
+HOST, TLS, AUTH = web_security.listener()
 PORT = 8000
+URL = f"{'https' if TLS else 'http'}://{HOST}:{PORT}"
 
-# The URL to use on THIS computer (loopback). This is what we open in the
-# browser and what we tell uvicorn to advertise as the local address.
-LOCAL_URL = f"http://127.0.0.1:{PORT}"
 
-# Backwards-compatible alias: older code refers to URL as the local address.
-URL = LOCAL_URL
+def expire_jobs():
+    with JOB_LOCK:
+        now = time.monotonic()
+        for key, job in list(JOBS.items()):
+            if "finished" in job and now - job["finished"] >= 1800:
+                del JOBS[key]
+
+
+async def cleanup():
+    while True:
+        await asyncio.sleep(60)
+        expire_jobs()
 
 
 @asynccontextmanager
 async def lifespan(app):
-    """Print a clear confirmation once the server is actually ready."""
-    banner = (
-        "\n" + "=" * 60 + "\n"
-        "  ✓ Discogs Chaos Finder is RUNNING\n"
-        f"  ➜ On this PC, open:  {LOCAL_URL}\n"
-        f"  • Bound to {HOST} (also reachable from your phone on the same "
-        "Wi-Fi — see the Phone/LAN URL above).\n"
-        "  • Press Ctrl+C to stop the server.\n"
-        + "=" * 60 + "\n"
-    )
-    print(banner, flush=True)
-    yield
-    print("\nServer stopped.", flush=True)
+    worker = asyncio.create_task(cleanup())
+    try:
+        yield
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
-app = FastAPI(title="Discogs Chaos Finder (local)", lifespan=lifespan)
+app = FastAPI(title="Discogs Chaos Finder", lifespan=lifespan)
+web_security.protect(app, HOST, AUTH)
 
 
 # ---------------------------------------------------------------------------
@@ -99,7 +98,7 @@ GROUP_CACHE = {}          # group_id -> group dict (from build_master_groups)
 # Background search jobs. Each job tracks its progress messages and results.
 JOBS = {}                 # job_id -> dict
 JOB_LOCK = threading.Lock()
-_job_counter = itertools.count(1)
+
 
 
 # ---------------------------------------------------------------------------
@@ -136,8 +135,8 @@ class Selection(BaseModel):
 
 
 class SearchRequest(BaseModel):
-    sellers: list[str]          # usernames the user pasted in
-    selections: list[Selection] # the album groups/variants they ticked
+    sellers: list[str] = Field(max_length=250)          # usernames the user pasted in
+    selections: list[Selection] = Field(max_length=500) # the album groups/variants they ticked
 
 
 # --- Export request: the browser sends the CURRENTLY DISPLAYED results
@@ -188,7 +187,12 @@ def api_wantlist():
     Also caches the groups so /api/search can resolve them later.
     """
     session = main.make_session(TOKEN)
-    wants = main.fetch_all_wantlist(session, USERNAME)
+    try:
+        wants = main.fetch_all_wantlist(session, USERNAME)
+    except SystemExit:
+        raise HTTPException(502, "Discogs request failed. Check account settings.") from None
+    finally:
+        session.close()
     groups = main.build_master_groups(wants)
 
     GROUP_CACHE.clear()
@@ -241,18 +245,20 @@ def _run_search_job(job_id, sellers, groups):
             JOBS[job_id]["messages"].append(message)
 
     try:
-        session = main.make_session(TOKEN)
-        records = main.build_results(session, sellers, groups,
-                                     on_progress=on_progress)
+        with main.make_session(TOKEN) as session:
+            records = main.build_results(session, sellers, groups, on_progress=on_progress)
         with JOB_LOCK:
             JOBS[job_id]["records"] = records
             JOBS[job_id]["status"] = "done"
             JOBS[job_id]["messages"].append("Search complete.")
-    except BaseException as error:  # noqa: BLE001 - report ANY failure to the UI
+    except (Exception, SystemExit):
         with JOB_LOCK:
             JOBS[job_id]["status"] = "error"
-            JOBS[job_id]["error"] = str(error)
-            JOBS[job_id]["messages"].append(f"Error: {error}")
+            JOBS[job_id]["error"] = "Search failed."
+            JOBS[job_id]["messages"].append("Search failed. Check your connection and account settings.")
+    finally:
+        with JOB_LOCK:
+            JOBS[job_id]["finished"] = time.monotonic()
 
 
 @app.post("/api/search")
@@ -270,8 +276,11 @@ def api_search(request: SearchRequest):
     # show only sellers who have every required album (and to draw the stars).
     must_have_labels = [g["label"] for g in groups if g.get("must_have")]
 
-    job_id = str(next(_job_counter))
+    expire_jobs()
+    job_id = secrets.token_urlsafe(18)
     with JOB_LOCK:
+        if len(JOBS) >= 30 or any(job["status"] == "running" for job in JOBS.values()):
+            raise HTTPException(429, "Search capacity reached. Try again later.")
         JOBS[job_id] = {
             "status": "running",
             "messages": [f"Searching {len(sellers)} seller(s) "
@@ -287,7 +296,12 @@ def api_search(request: SearchRequest):
     thread = threading.Thread(
         target=_run_search_job, args=(job_id, sellers, groups), daemon=True,
     )
-    thread.start()
+    try:
+        thread.start()
+    except RuntimeError:
+        with JOB_LOCK:
+            del JOBS[job_id]
+        raise HTTPException(503, "Cannot start search.") from None
     return {"job_id": job_id}
 
 
@@ -437,7 +451,7 @@ def api_export(request: ExportRequest):
 
     # Timestamped filename, e.g.
     #   discogs_chaos_finder_results_2026-06-11_2130.xlsx
-    stamp = datetime.now().strftime("%Y-%m-%d_%H%M")
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S_%f") + "_" + secrets.token_hex(4)
     EXPORTS_DIR.mkdir(exist_ok=True)
     filename = f"discogs_chaos_finder_results_{stamp}.xlsx"
     out_path = EXPORTS_DIR / filename
@@ -465,7 +479,7 @@ def api_export(request: ExportRequest):
         headers={
             "X-Export-Filename": filename,
             "X-Export-Rows": str(row_count),
-            "X-Export-Path": str(out_path),
+            "X-Export-Path": f"exports/{filename}",
         },
     )
 
@@ -493,65 +507,10 @@ def _open_browser_when_ready():
               f"please open {URL} yourself.", flush=True)
 
 
-def _detect_local_ipv4():
-    """
-    Try to find this PC's local IPv4 address on the Wi-Fi/LAN (e.g.
-    192.168.1.154), so other devices like your phone can reach the app.
-
-    Trick: we "connect" a UDP socket to an external address. No data is
-    actually sent, but the OS picks the network interface it WOULD use to
-    reach the internet, and we read that interface's local IP back off the
-    socket. Returns the IP string, or None if detection fails.
-    """
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        sock.connect(("8.8.8.8", 80))  # Google DNS — nothing is sent.
-        ip = sock.getsockname()[0]
-    except OSError:
-        ip = None
-    finally:
-        sock.close()
-
-    # 127.x addresses are loopback (this PC only), so they're useless for the
-    # phone/LAN URL — treat them as "not detected".
-    if not ip or ip.startswith("127."):
-        return None
-    return ip
-
-
 if __name__ == "__main__":
     import uvicorn
 
-    lan_ip = _detect_local_ipv4()
-
-    print("", flush=True)
-    print("Starting Discogs Chaos Finder web server…", flush=True)
-    print("=" * 60, flush=True)
-    print(f"  Local PC URL : {LOCAL_URL}", flush=True)
-    if lan_ip:
-        print(f"  Phone/LAN URL: http://{lan_ip}:{PORT}", flush=True)
-    else:
-        print("  Phone/LAN URL: (could not auto-detect this PC's IP address)",
-              flush=True)
-        print("                 Open a terminal, run:  ipconfig", flush=True)
-        print("                 look for 'IPv4 Address' (e.g. 192.168.1.154),",
-              flush=True)
-        print(f"                 then visit http://THAT-ADDRESS:{PORT} on your "
-              "phone.", flush=True)
-    print("=" * 60, flush=True)
-    print("  WARNING: LAN mode is for trusted home Wi-Fi only. "
-          "Do not expose", flush=True)
-    print("           this app to the public internet.", flush=True)
-    print("=" * 60, flush=True)
-    print(f"  Trying to open your browser at {LOCAL_URL} shortly.", flush=True)
-    print("  Press Ctrl+C to stop the server.", flush=True)
-    print("", flush=True)
-
-    # Open the browser (to the LOCAL url) from a background thread once the
-    # server is up.
+    print(f"Open {URL}")
     threading.Thread(target=_open_browser_when_ready, daemon=True).start()
-
-    # host=0.0.0.0 binds to ALL network interfaces, so the app works both on
-    # this PC (via 127.0.0.1) and from other devices on the same Wi-Fi.
-    # See the LAN warning printed above.
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    uvicorn.run(app, host=HOST, port=PORT, log_level="warning", access_log=False,
+                proxy_headers=False, limit_concurrency=32, **TLS)

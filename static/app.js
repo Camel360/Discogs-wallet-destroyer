@@ -136,8 +136,8 @@ function renderGroup(group) {
     cb.dataset.releaseId = v.id;
     const meta = document.createElement("span");
     meta.innerHTML =
-      `${escapeHtml(v.title)} <span class="v-meta">(${v.year}) · ` +
-      `${escapeHtml(v.format)} · id ${v.id}</span>`;
+      `${escapeHtml(v.title)} <span class="v-meta">(${escapeHtml(v.year)}) · ` +
+      `${escapeHtml(v.format)} · id ${escapeHtml(v.id)}</span>`;
     line.append(cb, meta);
     variants.append(line);
   });
@@ -1102,7 +1102,7 @@ function td(text, className, label) {
 function linkTd(url, label) {
   const cell = document.createElement("td");
   if (label) cell.dataset.label = label;
-  if (url) {
+  if (/^https:\/\/(?:(?:www|api)\.)?discogs\.com\//i.test(url)) {
     const a = document.createElement("a");
     a.href = url;
     a.target = "_blank";

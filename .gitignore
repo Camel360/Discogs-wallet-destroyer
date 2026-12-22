@@ -60,3 +60,22 @@ logs/
 Thumbs.db
 Desktop.ini
 /.claude/settings.local.json
+
+# Personal exports, including renamed downloads
+*.xlsx
+*.xls
+*.csv
+/private/
+
+# Credentials and workstation state
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+.secrets/
+.venv-security/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -36,6 +36,7 @@ import argparse
 import threading
 import unicodedata
 import concurrent.futures
+from urllib.parse import urlsplit
 
 # --- Third-party packages (see requirements.txt) ---
 import requests
@@ -64,7 +65,7 @@ DISCOGS_API = "https://api.discogs.com"
 
 # Discogs REQUIRES a User-Agent identifying your app. Edit the contact if you
 # publish this. Format: "AppName/Version +url".
-USER_AGENT = "DiscogsChaosFinder/0.2 +https://github.com/yourname/discogs-chaos-finder"
+USER_AGENT = "DiscogsChaosFinder/0.2 +https://github.com/Camel360/Discogs-wallet-destroyer"
 
 # Discogs allows ~60 authenticated requests per minute. We keep ~1.1s between
 # calls to stay safely under that without needing to count.
@@ -244,11 +245,11 @@ def get(session, url, params=None, fatal=True):
         _rate_limiter.acquire()
         try:
             response = session.get(url, params=params, timeout=30)
-        except requests.exceptions.RequestException as error:
+        except requests.exceptions.RequestException:
             if fatal:
-                console.print(f"[bold red]Network error:[/] {error}")
+                console.print("[bold red]Network error:[/] Request failed.")
                 sys.exit(1)
-            console.print(f"[yellow]Network error (skipping):[/] {error}")
+            console.print("[yellow]Network error (skipping):[/] Request failed.")
             return None
 
         # 429 = rate limited. Wait and retry.
@@ -1171,8 +1172,8 @@ def build_results(session, sellers, selected_groups, on_progress=None,
                                       min_matches=min_matches)
         if status == "invalid":
             # A failed seller is a warning — always worth showing.
-            console.print(f"  [yellow]Could not read {seller}'s inventory — skipped.[/]")
-            seller_result(f"Could not read {seller}'s inventory — skipped.")
+            console.print("  [yellow]Could not read inventory — skipped.[/]")
+            seller_result("Could not read inventory — skipped.")
             return None
         if status == "stopped":
             # Provably can't reach the minimum — skip (no record, no caching).
@@ -1202,9 +1203,9 @@ def build_results(session, sellers, selected_groups, on_progress=None,
             seller = futures[future]
             try:
                 record = future.result()
-            except Exception as error:   # noqa: BLE001 - never let one seller kill the run
-                console.print(f"  [yellow]Error scanning {seller}: {error}[/]")
-                seller_result(f"Error scanning {seller}: {error}")
+            except Exception:   # never let one seller kill the run
+                console.print("  [yellow]Seller scan failed[/]")
+                seller_result("Seller scan failed")
                 record = None
             if record is not None:
                 records.append(record)   # consumed on one thread → safe
@@ -1323,6 +1324,15 @@ def _row_to_excel(rec, row):
     }
 
 
+def safe_listing_url(value):
+    if not isinstance(value, str) or not value.startswith("https://"):
+        return False
+    try:
+        return urlsplit(value).netloc.lower() in {"discogs.com", "www.discogs.com", "api.discogs.com"}
+    except ValueError:
+        return False
+
+
 def _style_worksheet(ws, headers):
     """Apply the eye-catching formatting to the results worksheet."""
     header_fill = PatternFill("solid", fgColor="305496")    # dark blue
@@ -1367,7 +1377,7 @@ def _style_worksheet(ws, headers):
 
         # Make the listing URL a clickable blue hyperlink.
         url_cell = ws.cell(row=row, column=url_col)
-        if url_cell.value:
+        if safe_listing_url(url_cell.value):
             url_cell.hyperlink = url_cell.value
             url_cell.font = Font(color="0563C1", underline="single")
 
@@ -1419,7 +1429,13 @@ def save_results_excel(records, path=None, preserve_order=False):
     try:
         with pd.ExcelWriter(target, engine="openpyxl") as writer:
             df.to_excel(writer, index=False, sheet_name="Sellers")
-            _style_worksheet(writer.sheets["Sellers"], EXCEL_COLUMNS)
+            sheet = writer.sheets["Sellers"]
+            # All strings are data, including formula-like external metadata.
+            for row in sheet.iter_rows(min_row=2):
+                for cell in row:
+                    if isinstance(cell.value, str):
+                        cell.data_type = "s"
+            _style_worksheet(sheet, EXCEL_COLUMNS)
     except PermissionError:
         console.print(
             f"[bold red]Could not write {target}.[/] "
@@ -1451,7 +1467,7 @@ def debug_seller(session, username, max_pages):
     max_pages). Prints everything we need to diagnose pagination problems.
     """
     url = f"{DISCOGS_API}/users/{username}/inventory"
-    console.print(f"[bold]== DEBUG inventory for {username} "
+    console.print("[bold]== DEBUG inventory "
                   f"(max_pages={max_pages}) ==[/]\n")
 
     for page in range(1, max_pages + 1):
@@ -1465,18 +1481,18 @@ def debug_seller(session, username, max_pages):
         response = _raw_get(session, url, params=params)
 
         # Show the exact URL (with query string) that was called.
-        console.print(f"[cyan]GET[/] {response.url}")
+        console.print("[cyan]GET inventory[/]")
         console.print(f"  status code   : {response.status_code}")
 
         if not response.ok:
-            console.print(f"  [red]body:[/] {response.text[:200]}")
+            console.print("  Response body omitted.")
             break
 
         data = response.json()
         pagination = data.get("pagination", {})
         listings = data.get("listings", [])
 
-        console.print(f"  pagination    : {json.dumps(pagination)}")
+        console.print("  pagination summary")
         console.print(f"  current page  : {pagination.get('page')}")
         console.print(f"  per_page      : {pagination.get('per_page')}")
         console.print(f"  total items   : {pagination.get('items')}")
@@ -1526,8 +1542,7 @@ def debug_seller_search(session, username, query):
     total will be far smaller than the unfiltered total.
     """
     url = f"{DISCOGS_API}/users/{username}/inventory"
-    console.print(f"[bold]== DEBUG inventory search on {username} "
-                  f"for {query!r} ==[/]\n")
+    console.print("[bold]== DEBUG inventory search ==[/]\n")
 
     # Baseline: how many items without any filter?
     base = _raw_get(session, url, params={"status": "For Sale", "per_page": 1})
@@ -1539,7 +1554,7 @@ def debug_seller_search(session, username, query):
             "status": "For Sale", "per_page": 5, param: query,
         })
         console.print(f"[cyan]param '{param}'[/]  -> status {response.status_code}, "
-                      f"url: {response.url}")
+                      "inventory query")
         if response.ok:
             data = response.json()
             total = data.get("pagination", {}).get("items")
@@ -1548,7 +1563,7 @@ def debug_seller_search(session, username, query):
                 rel = L.get("release", {})
                 console.print(f"      - {rel.get('artist','?')} — {rel.get('title','?')}")
         else:
-            console.print(f"    [red]{response.text[:120]}[/]")
+            console.print(f"    [red][omitted][/]")
         console.print()
 
 
