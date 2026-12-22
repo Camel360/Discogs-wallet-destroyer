@@ -1,7 +1,7 @@
 # These are the only packages we install directly.
 # pip will automatically pull in anything they depend on.
 requests==2.34.2
-python-dotenv==1.2.2
+python-dotenv==1.2.4
 rich==15.0.0
 pandas==3.0.3
 openpyxl==3.1.5
