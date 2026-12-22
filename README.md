@@ -5,6 +5,8 @@ finds marketplace sellers who, between them, stock several of the records you
 want — grouping different pressings of the same album so they count as one
 "target album".
 
+[Test results and verification steps](TESTING.md)
+
 > **Status:** Working. It groups your wantlist into albums, lets you pick
 > targets, and cross-references named sellers' inventories to find who can
 > supply *all* your chosen albums.
